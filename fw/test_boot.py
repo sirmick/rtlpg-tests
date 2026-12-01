@@ -56,6 +56,29 @@ def golden_lines(path):
     return [l for l in lines[start:end] if l and not re.match(r"(Software version|Build date|Toolchain)", l)]
 
 
+def no_longer(lines):
+    """The silicon log less the lines RTLPlayground's board-struct refactor
+    (0c8a439) changed: its init is rtl837x_init, not rtl8372_init; it sets up
+    only the PHYs the board file names, and on the SWTG024AS both SerDes
+    (logical ports 3 and 8) are SFP cages, so no phy_config at all; and it
+    numbers the SFP slots by SerDes, so the two "Configuring I2C" lines come
+    the other way round. Firmware from before still prints them as they were;
+    in_order() just doesn't ask for them."""
+    out, skip = [], False
+    for l in lines:
+        if skip:
+            skip = False
+            if l == "  phy config done":
+                continue
+        if re.match(r"rtl8372_init (called|done)$|Configuring I2C for SFP idx=", l):
+            continue
+        if re.match(r"phy_config: [38]$", l):
+            skip = True
+            continue
+        out.append(l)
+    return out
+
+
 def in_order(want, have):
     i, missing = 0, []
     for w in want:
@@ -112,7 +135,7 @@ def main():
     if not silicon:
         print("skipped: the silicon boot log and port table (the SWTG024AS's, not this board's)")
     elif om:
-        want = [l for l in golden_lines(os.path.join(HERE, "golden/swtg024as-boot.log")) if not OM_QUIET.match(l)]
+        want = [l for l in no_longer(golden_lines(os.path.join(HERE, "golden/swtg024as-boot.log"))) if not OM_QUIET.match(l)]
         missing = in_order(want, boot)
         check(not missing, "the silicon boot log appears in order, less the old boot's EEE and igmp_setup lines"
               + (f"; missing: {missing[:3]}" if missing else ""))
@@ -126,7 +149,7 @@ def main():
                          {"2g5": "2.5G", "10g": "10G", "1g": "1G", "down": "Down"}.get(link, link)))
         check(rows == port_rows(gold), f"state.port and state.sfp match silicon's port table: {rows}")
     else:
-        missing = in_order(golden_lines(os.path.join(HERE, "golden/swtg024as-boot.log")), boot)
+        missing = in_order(no_longer(golden_lines(os.path.join(HERE, "golden/swtg024as-boot.log"))), boot)
         check(not missing, "the silicon boot log appears in order" + (f"; missing: {missing[:3]}" if missing else ""))
         check(port_rows(boot) == port_rows(gold), f"port table State/Link match silicon: {port_rows(boot)}")
 
@@ -163,10 +186,16 @@ def main():
         # the main loop's SFP poll finds it after the prompt
         up = c.expect(PROMPT, 120) and c.expect(b"Module: ACME", 30)
         boot = c.log.decode(errors="replace")
-        check(up and "<MODULE INSERTED>  Slot: 1" in boot and "<SFP-RX OK>  Slot: 1" in boot
+        light = "<SFP-RX OK>  Slot: 1" in boot
+        if up and not light and "<SFP-RX LOS>  Slot: 1" not in boot:
+            # no LOS line either way: a board file without the cage's LOS pin
+            # (GPIO_NA, as the SWTG024AS's since 0c8a439); state.sfp says so
+            light = not om or values(run(c, "get state.sfp.1.los")[1]).get("state.sfp.1.los") == "none"
+        check(up and "<MODULE INSERTED>  Slot: 1" in boot and light
               and re.search(r"Rate: 67  Encoding: 06  Module: ACME ", boot) is not None
               and (om or re.search(r"\tSFP IN\t10G\t", boot) is not None),
-              "an SFP module in slot 1: its port is up at 10G, its LOS pin says light, the firmware reads its EEPROM")
+              "an SFP module in slot 1: its port is up at 10G, its LOS pin says light (or the board has none), "
+              "the firmware reads its EEPROM")
         if om:
             f = cages[0]["front"]
             for _ in range(20):		# the diagnostics once the module is ready
