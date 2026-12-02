@@ -26,12 +26,32 @@ from scapy.layers.inet import IPOption_Router_Alert  # noqa: E402
 G, H, LL = "239.1.2.3", "239.9.9.9", "224.0.0.251"
 REPORT, LEAVE = 0x16, 0x17
 
-# bench-switch (SWGT024, RTL8372, RTLPlayground d8715c1) and moker81 (KEEPLINK
-# 9XHML, RTL8373, 1be05b9), both the pre-#904 IGMP code, 2026-11-16: identical.
-# Per step: frames heard (of 10) by member, other; for igmp steps whether
-# either heard the IGMP frame; "entry": the (*,G) L3MC member count a key
+# Per step: frames heard (of 10) by member, other; for igmp steps how many
+# of them heard the IGMP frame; "entry": the group's member count a key
 # lookup finds (None: no entry).
+#
+# The 8x (KEEPLINK 9XHPML V1.2, RTL8373, fork main c8392480: #904's IGMP
+# code), 2026-12-02, twice, on an empty table (after a power cycle). With no
+# querier in this scenario #904 floods: igmp_filter() leaves unknown groups
+# flooding and LUT_IPMC_HASH clear, so a joined group reaches every port too;
+# reports and leaves are forwarded (to every port, no querier being known).
 SILICON = {
+	"off":          {"member": 10, "other": 10},
+	"on":           {"member": 10, "other": 10, "entry": None},
+	"link-local":   {"member": 10, "other": 10},
+	"report":       {"forwarded": 2, "entry": 1},
+	"stream":       {"member": 10, "other": 10},
+	"unregistered": {"member": 10, "other": 10},
+	"report-other": {"forwarded": 2, "entry": 2},
+	"stream-both":  {"member": 10, "other": 10},
+	"leave":        {"forwarded": 2, "entry": 1},
+	"leave-other":  {"forwarded": 2, "entry": None},
+	"stream-gone":  {"member": 10, "other": 10},
+}
+
+# Before #904: bench-switch (SWGT024, RTL8372, RTLPlayground d8715c1) and
+# moker81 (KEEPLINK 9XHML, RTL8373, 1be05b9), 2026-11-16: identical.
+SILICON_PRE904 = {
 	"off":          {"member": 10, "other": 10},
 	"on":           {"member": 0, "other": 0, "entry": None},
 	"link-local":   {"member": 10, "other": 10},
