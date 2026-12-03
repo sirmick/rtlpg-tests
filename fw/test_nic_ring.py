@@ -84,7 +84,7 @@ def session(a, ring=None):
         f["idle"] = stream(sim, port, 50, 0.2)
         s2 = stats(sim)
         f["idle_drops"] = s2["ring_full"] - s1["ring_full"]
-        sim.uart_write("get state\r" if f["om"] else "stat\r")
+        sim.uart_write("get -a state\r" if f["om"] else "stat\r")
         f["busy"] = stream(sim, port, 300, 0.1)
         s3 = stats(sim)
         f["busy_drops"] = s3["ring_full"] - s2["ring_full"]
@@ -114,7 +114,7 @@ def main():
           f"ring {f['ring_after_burst']} slots")
     check(f["drained"].startswith("0/"), f"the firmware drains the ring once it runs (ring {f['drained']})")
     check(f["idle"] == 50 and f["idle_drops"] == 0, f"50 small frames 200 µs apart while idle: {f['idle']} taken, {f['idle_drops']} dropped")
-    busy = "get state" if f["om"] else "stat"
+    busy = "get -a state" if f["om"] else "stat"	# the whole tree, MAC table too: the busiest
     if f["om"] or sched:
         check(f["busy"] == 300 and f["busy_drops"] == 0, f"300 small frames 100 µs apart while `{busy}` streams: "
               f"{f['busy']} taken, {f['busy_drops']} dropped (the scheduler drains the ring between its steps)")
