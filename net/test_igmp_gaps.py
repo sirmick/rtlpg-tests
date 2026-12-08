@@ -2,6 +2,9 @@
 """test_igmp_gaps.py - the firmware's IGMP snooping against Linux's, gap by gap.
     net/test_igmp_gaps.py IMAGE [--board boards/X.json] [--rtlsim build/rtlsim]
     net/test_igmp_gaps.py --self          the scenario on Linux twice (the harness)
+    net/test_igmp_gaps.py --hw IP S M O R  on a real switch with object-model
+                                          firmware (POST /cli), hosts on NICs
+                                          cabled to four of its ports
 One scenario runs on a snooping Linux bridge (linux_bridge.py, RFC 4541's
 reference behaviour), then on the firmware in rtlsim, on the same veth hosts,
 and every step is compared. Each step belongs to one gap and compares only
@@ -18,7 +21,10 @@ others:
 
 Hosts: S (sender) on front 1, M on front 2, O1 and O2 on front 3 through a
 hub (a Linux bridge without snooping: one port, two members), R (router,
-IGMP querier) on front 4. Timers are shortened on both sides: membership
+IGMP querier) on front 4. With --hw they are the NICs S M O R instead (O1
+and O2 through a hub on NIC O); Linux runs on veths as ever. A real switch
+keeps learned groups across `igmp off`: start it with an empty table (a
+power cycle). Timers are shortened on both sides: membership
 AGE s, router port RAGE s; the firmware gets `igmp age`, `igmp router-age`
 (ignored by one without them, whose steps then differ: known).
 
@@ -36,8 +42,8 @@ sys.path.insert(0, HERE)
 AGE, RAGE = 6, 8			# membership, router port: seconds
 QI = 2				# the querier's general query interval
 NICS = {"1": "igS", "2": "igM", "3": "igO", "4": "igR"}	# front port: the switch side's veth
-HUB = ("igA", "igB")			# O1, O2 behind front 3
-ROLE = {"igS": "S", "igM": "M", "igA": "O1", "igB": "O2", "igR": "R"}
+VETH = dict(zip("SMOR", NICS.values()))	# role: NIC (O: the hub's switch side)
+HUB = ("igA", "igB")			# O1, O2 behind O
 
 # step: the gap it belongs to and the keys it compares
 STEPS = {
@@ -73,8 +79,8 @@ def sh(*cmd):
 	subprocess.run(cmd, check=True, capture_output=True)
 
 
-def hub_up():
-	"""O1 and O2 behind front 3: igO, igA-b and igB-b in a plain bridge."""
+def hub_up(port):
+	"""O1 and O2 behind port: port, igA-b and igB-b in a plain bridge."""
 	hub_down()
 	sh("ip", "link", "add", "hubO", "type", "bridge", "stp_state", "0", "mcast_snooping", "0", "forward_delay", "0")
 	for h in HUB:
@@ -83,8 +89,8 @@ def hub_up():
 			sh("sysctl", "-q", "-w", f"net.ipv6.conf.{n}.disable_ipv6=1")
 			sh("ethtool", "-K", n, "tx", "off")
 		sh("ip", "link", "set", h + "-b", "master", "hubO")
-	sh("ip", "link", "set", "igO", "master", "hubO")
-	for n in ("hubO", "igO") + HUB + tuple(h + "-b" for h in HUB):
+	sh("ip", "link", "set", port, "master", "hubO")
+	for n in ("hubO", port) + HUB + tuple(h + "-b" for h in HUB):
 		sh("ip", "link", "set", n, "up")
 
 
@@ -93,18 +99,20 @@ def hub_down():
 		subprocess.run(["ip", "link", "del", n], capture_output=True)
 
 
-def scenario(sw, log):
-	"""The steps on any switch (LinuxBridge or the firmware's console):
-	{step: {role: frames heard, "entry": members of the group}}."""
+def scenario(sw, log, hosts=VETH):
+	"""The steps on any switch (LinuxBridge, the firmware's console, a real
+	one) with hosts {role: NIC}: {step: {role: frames heard, "entry":
+	members of the group}}."""
 	import mc_oracle as mc
 	from scapy.all import Ether, IP, conf, get_if_hwaddr, sendp
 	from scapy.contrib.igmpv3 import IGMPv3, IGMPv3mr, IGMPv3gr
 	from scapy.layers.inet import IPOption_Router_Alert
 	conf.verb = 0
 	conf.ifaces.reload()
-	S, M, R = "igS", "igM", "igR"
+	S, M, R = hosts["S"], hosts["M"], hosts["R"]
 	O1, O2 = HUB
 	nics = [S, M, O1, O2, R]
+	ROLE = dict(zip(nics, ("S", "M", "O1", "O2", "R")))
 	G, H, LL = mc.G, mc.H, mc.LL
 	res = {}
 
@@ -117,9 +125,8 @@ def scenario(sw, log):
 	def st(step, group=G, ig=False):
 		rec(step, mc.stream(nics, S, group), ig)
 
-	def act(nic, fn):	# who heard the IGMP frame fn sends from nic (queries aside)
-		return mc.heard(nics, nic, fn, lambda p: p.haslayer("IGMP") and p["IGMP"].type != 0x11
-				 or p.haslayer(IGMPv3) and p[IGMPv3].type == 0x22)
+	def act(nic, fn):	# who heard the leave fn sends from nic (not a report answering a query meanwhile)
+		return mc.heard(nics, nic, fn, lambda p: p.haslayer("IGMP") and p["IGMP"].type == 0x17)
 
 	def v3(nic, rtype):	# a v3 report of one record for G: 2 IS_EX{} (a join), 3 TO_IN{} (a leave)
 		sendp(Ether(src=get_if_hwaddr(nic), dst=mc.mcmac("224.0.0.22")) /
@@ -234,7 +241,7 @@ def linux(log):
 			 mcast_last_member_count=2)
 	br.optional = lambda c: None	# its timers are the bridge's options
 	try:
-		hub_up()
+		hub_up(VETH["O"])
 		return scenario(br, log)
 	finally:
 		hub_down()
@@ -254,7 +261,7 @@ def firmware(a, log):
 	lab = Lab(a.image, board=a.board, name=f"g{os.getpid() % 100000}", ports={f: n + "-p" for f, n in NICS.items()},
 		  rtlsim=a.rtlsim, console=True, stderr=open(os.devnull, "w"))
 	try:
-		hub_up()
+		hub_up(VETH["O"])
 		lab.start(attach=False)
 		if not lab.console.expect(PROMPT, 30):
 			raise SystemExit("FAIL  boots to the prompt")
@@ -275,26 +282,49 @@ def firmware(a, log):
 			subprocess.run(["ip", "link", "del", n], capture_output=True)
 
 
+def hardware(a, log):
+	"""The scenario on a real switch, hosts on the NICs a.hw[1:]."""
+	from omswitch import OmSwitch
+	hosts = dict(zip("SMOR", a.hw[1:]))
+	sw = OmSwitch(a.hw[0])
+	log("version: " + sw.cli("get state.sys.version").split()[1])
+	def optional(c):	# a firmware without the command: an error, or no translation
+		try:
+			log(f"{c}: {sw.cmd(c).strip()!r}")
+		except Exception as e:
+			log(f"{c}: {e!r}")
+	sw.optional = optional
+	for n in hosts.values():
+		sh("sysctl", "-q", "-w", f"net.ipv6.conf.{n}.disable_ipv6=1")
+		sh("ip", "link", "set", n, "up")
+	try:
+		hub_up(hosts["O"])
+		return scenario(sw, log, hosts)
+	finally:
+		hub_down()
+
+
 def main():
 	ap = argparse.ArgumentParser()
 	ap.add_argument("image", nargs="?")
 	ap.add_argument("--board", default=os.path.join(paths.OVS, "boards/swgt024_v2_0_unmanaged.json"))
 	ap.add_argument("--rtlsim", default=paths.RTLSIM)
 	ap.add_argument("--self", action="store_true", help="Linux against Linux: the harness is deterministic")
+	ap.add_argument("--hw", nargs=5, metavar=("IP", "S", "M", "O", "R"), help="a real switch and its hosts' NICs")
 	ap.add_argument("-v", action="store_true", help="each side's steps as they run")
 	a = ap.parse_args()
-	if not a.image and not a.self:
-		ap.error("an IMAGE, or --self")
+	if not a.image and not a.self and not a.hw:
+		ap.error("an IMAGE, --self or --hw")
 	if os.geteuid():
 		if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
 			print("igmp gaps: no passwordless sudo, skipped")
 			return 0
-		return subprocess.run(["sudo", "-n", "--preserve-env=RTLSIM_OVS,RTLSIM,RTLPG,RTLSIM_IMAGES",
+		return subprocess.run(["sudo", "-n", "--preserve-env=RTLSIM_OVS,RTLSIM,RTLPG,RTLSIM_IMAGES,MCO_BOARD",
 		                       sys.executable, *sys.argv]).returncode
 	os.environ["PATH"] += ":/usr/sbin:/sbin"
 	log = (lambda s: print("  " + s)) if a.v else (lambda s: None)
 	ref = linux(log)
-	res = linux(log) if a.self else firmware(a, log)
+	res = linux(log) if a.self else hardware(a, log) if a.hw else firmware(a, log)
 	fails = compare(ref, res, {} if a.self else KNOWN)
 	print(f"test_igmp_gaps: {'ALL PASS' if not fails else f'{fails} FAILED'}")
 	return 1 if fails else 0
