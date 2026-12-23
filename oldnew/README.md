@@ -6,8 +6,13 @@ images in `rtlsim --control`, with the same inputs at the same firmware times,
 and compares the **results**, not traces: the scheduler deliberately changes
 the order and timing of register writes.
 
-    make oldnew OLD=<boot image> NEW=<boot image> [BOARD=boards/<board>.json] [EXPECT=file] [ONLY="boot cli"]
-    tests/oldnew/oldnew.py --old ... --new ... [--board ...] [--expect ...] [--only ...] [--save DIR] [--cov DIR] [-j N]
+    make oldnew OLD=<boot image> NEW=<boot image> [BOARD=../ovs-rtlpg/boards/<board>.json] [EXPECT=file] [ONLY="boot cli"]
+    python3 oldnew/oldnew.py --old ... --new ... [--board ...] [--expect ...] [--only ...] [--save DIR] [--cov DIR] [-j N]
+
+Run from the repository root. Set both paths explicitly. The Makefile
+defaults `NEW` to `OLD`, which tests repeatability but can hide a regression
+if you meant to compare two builds. For a single image, `make oldnew-checks`
+reads `NEW` and passes it to `checks.py --image`.
 
 Both images are boot images, the loader and the application
 (`rtlplayground-boot-*.bin`). Each scenario runs once on each image in its own
@@ -79,7 +84,7 @@ differences; an expect line may end in `-/RE/` and `+/RE/`, the lines a
 result may lose and gain (each matched in full), so a boot log that loses
 its port table differs in nothing else:
 
-    make oldnew OLD=<53ee574 boot image> NEW=<feat/om boot image> NEW_OM=port EXPECT=tests/oldnew/om.expect \
+    make oldnew OLD=<53ee574 boot image> NEW=<feat/om boot image> NEW_OM=port EXPECT=oldnew/om.expect \
         ONLY="boot vlan stp lacp lldp loop igmp sfp"
 
 The printers and JSON pages are mapped too (`Read` rows and `page()`s):
@@ -125,8 +130,8 @@ values as get prints them, and the conversions.
 `testing.md`'s new-only acceptance checks are measured on each image, not
 compared: they are what the scheduler must do better than fork main.
 
-    make oldnew-checks IMAGE=<boot image> [BOARD=...] [KNOWN=tests/oldnew/known-failures] [ONLY=...]
-    tests/oldnew/checks.py --image ... [--board ...] [--known ...] [--only ...] [--payload ...]
+    make oldnew-checks NEW=<boot image> [BOARD=...] [KNOWN=oldnew/known-failures] [ONLY=...]
+    python3 oldnew/checks.py --image ... [--board ...] [--known ...] [--only ...] [--payload ...]
 
 `checks.py` runs the scenarios with a check (lacp stp upload l2_big lacp_l2
 stp_upload) on one image and prints a verdict per check; the upload
@@ -222,22 +227,23 @@ why`. Those are reported as expected and don't fail the run.
 
 ## The reference build and the check build
 
-The reference ("old") is fork main, b635486, in a worktree of its own:
+To reproduce the historical reference build at b635486, start here with a sibling RTLPlayground checkout:
 
-    git -C ~/src/RTLPlayground worktree add --detach ~/src/rtlpg-ref b635486
-    cd ~/src/rtlpg-ref
+    git -C ../RTLPlayground worktree add --detach ../rtlpg-ref b635486
+    cd ../rtlpg-ref
     tools/docker-make.sh MACHINE=KEEPLINK_KP_9000_9XHPML_V1_2 LAYOUT=compact LOADER=1
     tools/docker-make.sh MACHINE=SWGT024_V2_0_UNMANAGED LAYOUT=compact LOADER=1
 
-`make oldnew` with no OLD takes the 8x one from there.
+Back in the test checkout, pass the resulting boot image as `OLD`.
+If omitted, `OLD` defaults to `FW_BOOT_IMAGE` for the selected machine.
 
 The check that the harness catches a change uses the same commit with two
-edits, built in `~/src/rtlpg-ref-mut`:
+edits in a separate worktree:
 - `print_sw_version()` prints "Build date" before "Software version";
 - `rtl8373_init()` writes 0x1051 to 0x7124 instead of 0x1050.
 
 Old against it fails every scenario, with the diff pointing at both edits.
-With `EXPECT=tests/oldnew/mutation.expect` it passes.
+With `EXPECT=oldnew/mutation.expect` it passes.
 
 ## What the sim adds for it
 
