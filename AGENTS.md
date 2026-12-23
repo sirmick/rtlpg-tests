@@ -6,6 +6,24 @@ generations. Use [fwcli](lib/fwcli.py) for CLI detection and
 [translate](oldnew/translate.py) for legacy and object-model mappings.
 Cover translation changes with samples and unit tests.
 
+## Part of the shared development system
+
+This suite, the `RTLPlayground` fork and `ovs-rtlpg` are one project. Read their
+`AGENTS.md` files for firmware constraints and model fidelity, and use the
+firmware guide's simulator-driven loop. Keep firmware expectations here rather
+than creating a second suite in the simulator. Firmware/controller unit tests
+and chip-model unit tests retain their own homes.
+
+Record the three Git revisions and local diffs, toolchain, board JSON, build
+flags and exact matching application/boot/map artifacts. For a regression,
+establish the expected outcome independently and demonstrate baseline failure
+and candidate success where possible. Equal old/new outputs are not sufficient
+if both violate the requirement; keep explicit expected-behaviour assertions.
+Missing images, missing board coverage and skipped checks are not passes.
+When a change spans repos, list which combinations ran and link the companion
+changes. Do not repair a failing result merely by updating a golden, known
+failure or simulator assumption; explain and test the intended contract change.
+
 ## From this checkout
 
 ```sh
