@@ -9,6 +9,7 @@ configured only through the firmware's CLI
 - hosts reach each other through the bridge, and the firmware's l2 command
   shows their MACs, learned on their ports;
 - a known unicast doesn't flood: the third host doesn't see it;
+- OVS makes a new connection to rtlsim: hosts that keep talking stay known;
 - port isolation (isolate 1 3): port 1 reaches port 3 but not port 2; off again;
 - VLANs: PVID 10 on ports 2 and 3 (vlan 10 2 3) splits them from port 1,
   and a tagged VLAN (vlan 20 1t 3t) carries 802.1Q between hosts 1 and 3;
@@ -89,6 +90,15 @@ def main():
         seen = sniff.communicate()[0]
         check(ok and HOSTS["2"] not in seen, f"a known unicast doesn't flood: port 3 sees none of 1 -> 2's pings"
               + ("" if HOSTS["2"] not in seen else f" ({seen.count(chr(10))} lines)"))
+
+        talk = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", lab.host_ns("1"), "ping", "-q", "-i", "0.1",
+                                 HOSTS["2"]], stdout=subprocess.DEVNULL)
+        time.sleep(0.5)
+        lab.ovs.vsctl("set-controller", lab.name, f"unix:{lab.dir}/./ofp.sock")	# the same socket: OVS connects anew
+        time.sleep(1.5)
+        table = l2()
+        talk.terminate()
+        check(macs["1"] in table and macs["2"] in table, "OVS connects anew while 1 and 2 ping: the l2 table still has both")
 
         fw.config("isolate 1 3")
         check(not ping("1", HOSTS["2"]) and ping("1", HOSTS["3"]),
